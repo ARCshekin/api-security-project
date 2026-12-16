@@ -1,0 +1,1 @@
+"""Malwarazon safe core service."""

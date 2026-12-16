@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: malwarazon
+      POSTGRES_USER: malwarazon
+      POSTGRES_PASSWORD: malwarazon
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U malwarazon -d malwarazon"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes: ["malwarazon-db:/var/lib/postgresql/data"]
+    networks: ["app-network"]
+  api:
+    build: .
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://malwarazon:malwarazon@db:5432/malwarazon}
+      JWT_SECRET: ${JWT_SECRET:-development-only-secret}
+      MALWARAZON_EXTENSION_MODULES: ${MALWARAZON_EXTENSION_MODULES:-}
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports: ["8000:8000"]
+    networks: ["app-network", "lab-internal"]
+  internal-metadata:
+    build: .
+    command: ["uvicorn", "support.metadata_service:app", "--host", "0.0.0.0", "--port", "8080"]
+    expose: ["8080"]
+    networks: ["lab-internal"]
+volumes:
+  malwarazon-db:
+networks:
+  app-network:
+  lab-internal:
+    internal: true

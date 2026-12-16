@@ -1,0 +1,25 @@
+rules:
+  - id: malwarazon-sql-string-construction
+    languages: [python]
+    severity: ERROR
+    message: Dynamic SQL detected; use a parameterized query.
+    metadata: {cwe: CWE-89, owasp: "A03:2021 Injection"}
+    pattern-either:
+      - pattern: $DB.execute($SQL + $INPUT)
+      - pattern: $DB.execute(f"...")
+      - pattern: $DB.execute($SQL % $INPUT)
+  - id: malwarazon-unrestricted-server-request
+    languages: [python]
+    severity: WARNING
+    message: User-controlled URLs require scheme, host, IP, redirect, and egress validation.
+    metadata: {cwe: CWE-918, owasp-api: "API7:2023 SSRF"}
+    pattern-either:
+      - pattern: requests.get($URL, ...)
+      - pattern: httpx.get($URL, ...)
+      - pattern: await $CLIENT.get($URL, ...)
+  - id: malwarazon-object-lookup-review
+    languages: [python]
+    severity: INFO
+    message: Review object lookup for an explicit current-user ownership check.
+    metadata: {cwe: CWE-639, owasp-api: "API1:2023 BOLA"}
+    pattern: $DB.get($MODEL, $ID)

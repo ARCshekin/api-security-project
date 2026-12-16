@@ -1,0 +1,58 @@
+name: Tests and security analysis
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -e '.[dev]'
+      - run: ruff check .
+      - run: pytest --cov=malwarazon --cov-report=term-missing
+  semgrep:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container: {image: semgrep/semgrep}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep SAST
+        run: semgrep scan --config .semgrep.yml --json --output semgrep.json . || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: semgrep-report, path: semgrep.json, if-no-files-found: warn}
+  zap:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start API
+        run: docker compose up --build --detach db api internal-metadata
+      - name: Importable OpenAPI document
+        run: |
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://localhost:8000/openapi.json --output openapi.json; then exit 0; fi
+            sleep 3
+          done
+          docker compose logs api
+          exit 1
+      - name: OWASP ZAP API scan
+        run: |
+          mkdir -p zap-wrk
+          cp openapi.json zap-wrk/openapi.json
+          chmod 777 zap-wrk
+          docker run --rm --network host -v "${{ github.workspace }}/zap-wrk:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py -t /zap/wrk/openapi.json -f openapi -r /zap/wrk/zap-report.html -J /zap/wrk/zap-report.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: |
+            zap-wrk/zap-report.html
+            zap-wrk/zap-report.json
+          if-no-files-found: warn
+      - if: always()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down --volumes --remove-orphans
