@@ -1,0 +1,6 @@
+# Override. Do not use this file alone.
+# docker compose -f compose.yaml -f vulnerabilities/sqli/vulnerable/compose.yaml -p sqli-vulnerable up -d --build db api
+services:
+  api:
+    environment:
+      MALWARAZON_EXTENSION_MODULES: vulnerabilities.sqli.vulnerable.extension
