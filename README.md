@@ -23,6 +23,27 @@ docker compose up --build
 - OpenAPI JSON: <http://localhost:8000/openapi.json>
 - Demo account: `demo@example.com` / `Malwarazon123!`
 
+## Docker Hub image
+
+The public multi-platform image supports Linux AMD64 and ARM64:
+
+<https://hub.docker.com/r/arcmining/malwarazon-api-security-lab>
+
+Run the published BOLA vulnerable variant without building the API locally:
+
+```bash
+docker pull arcmining/malwarazon-api-security-lab:1.0.0
+MALWARAZON_EXTENSION_MODULES=vulnerabilities.bola.vulnerable.extension \
+  docker compose -f compose.yaml -f compose.dockerhub.yaml \
+  -p malwarazon-dockerhub up --detach --no-build db api
+python3 vulnerabilities/bola/poc/exploit.py
+docker compose -f compose.yaml -f compose.dockerhub.yaml \
+  -p malwarazon-dockerhub down --volumes --remove-orphans
+```
+
+Replace the extension module with any other vulnerable or fixed implementation
+under `vulnerabilities/`. The same image also runs the SSRF metadata simulator.
+
 ## Commands
 
 ```bash

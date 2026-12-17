@@ -11,3 +11,4 @@ zap-wrk/
 *.egg-info/
 dist/
 build/
+docs/PROJECT_REPORT.md

@@ -1,0 +1,7 @@
+services:
+  api:
+    image: arcmining/malwarazon-api-security-lab:1.0.0
+    pull_policy: always
+  internal-metadata:
+    image: arcmining/malwarazon-api-security-lab:1.0.0
+    pull_policy: always
