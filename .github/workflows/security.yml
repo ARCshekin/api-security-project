@@ -12,6 +12,27 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: ruff check .
       - run: pytest --cov=malwarazon --cov-report=term-missing
+  vulnerability-regression:
+    name: Regression (${{ matrix.lab }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lab: [bola, sqli, ssrf]
+    env:
+      LAB: ${{ matrix.lab }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -e '.[dev]'
+      - name: Test vulnerable and fixed variants
+        run: make "test-$LAB"
+      - name: Clean up lab containers
+        if: always()
+        run: |
+          docker compose -p "$LAB-vulnerable" down --volumes --remove-orphans || true
+          docker compose -p "$LAB-fixed" down --volumes --remove-orphans || true
   semgrep:
     runs-on: ubuntu-latest
     continue-on-error: true
