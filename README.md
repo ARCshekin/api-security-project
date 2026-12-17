@@ -33,6 +33,12 @@ make test-ssrf
 make security-scan
 ```
 
-Vulnerability targets become executable when their assigned owner adds both variants and a runner. Until then they clearly report that the lab is not implemented.
+Each vulnerability target starts and tests both the vulnerable and fixed
+variants in isolated Docker Compose projects.
+
+## Evaluation reports
+
+- [Manual testing vs Semgrep vs OWASP ZAP](docs/SECURITY_TOOL_COMPARISON.md)
+- [OWASP API Security Top 10 mapping](docs/OWASP_MAPPING.md)
 
 See [AGENTS.md](AGENTS.md) before contributing.
