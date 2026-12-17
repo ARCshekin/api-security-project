@@ -54,7 +54,7 @@ jobs:
             echo "ZAP failed before completing the API scan"
             exit 1
           fi
-          echo "ZAP completed with exit code $zap_exit_code (0=no alerts, 1=warnings, 2=fail-level alerts)"
+          echo "ZAP completed with exit code $zap_exit_code (0=no alerts, 1=fail-level alerts, 2=warnings)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
