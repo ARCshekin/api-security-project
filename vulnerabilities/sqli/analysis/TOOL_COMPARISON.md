@@ -1,165 +1,134 @@
 # SQL Injection Tool Comparison
 
-Manual testing is the baseline (see `MANUAL_TESTS.md`). Semgrep was run with
-the repository ruleset `.semgrep.yml`. ZAP was not executed in the environment
-that prepared this note; the ZAP rows separate what the default pipeline does
-from what a targeted API scan should do, and `poc/zap_sqli.sh` is the rerun.
+This comparison uses manual regression testing as the ground truth and records
+the real Semgrep and OWASP ZAP results. It replaces the earlier expected ZAP
+outcomes with evidence from the six-variant CI matrix.
 
-## Summary
+## Evidence source
 
-| Finding | Variant | Manual | Semgrep | ZAP default CI / `make zap` | ZAP targeted (`poc/zap_sqli.sh`) | Classification |
-| --- | --- | --- | --- | --- | --- | --- |
-| Search fragment changes SQL (SQLI-01, SQLI-03, SQLI-04) | vulnerable | Confirmed | Reported, line 70 of `vulnerable/extension.py` | Missed | Expected report (not executed here) | Semgrep TP. Default ZAP FN. Targeted ZAP should be a TP. |
-| Same inputs after parameterization | fixed | Blocked, HTTP 200 and no user data | Not reported | Not in the scanned API | Expected silence on SQL injection (not executed here) | Semgrep TN. Default ZAP TN (path absent). Targeted ZAP should be a TN for SQLi. |
-| Normal search `Keyboard` (SQLI-02) | both | HTTP 200, one product | Not reported | Not reported as SQLi | Not an injection | No issue. |
-| Core `GET /api/v1/products` with the tautology (SQLI-00) | both | HTTP 200, `[]` | Not reported | Core route is in the default spec, but the handler is parameterized | Same | TN. Not the lab bug. |
+- GitHub Actions run: `50051142960`
+- Commit under test: `de2c71a0e0e5d39c96361b7095b0da1a12fb14af`
+- ZAP artifacts: `zap-sqli-vulnerable` and `zap-sqli-fixed`
+- Scanner: `zap-api-scan.py`, OpenAPI format, with the SQLi extension loaded
+- Manual baseline: `MANUAL_TESTS.md` and `make test-sqli`
 
-Whole-repo Semgrep with `.semgrep.yml` produced 4 findings: 1 from
-`malwarazon-sql-string-construction` and 3 from
-`malwarazon-object-lookup-review`. The three object-lookup hits are the
-pre-existing core and BOLA lookups. This lab added none.
+The regression job passed all eight tests against each variant. The vulnerable
+tests confirmed predicate manipulation, syntax errors, and UNION-based access
+to user data. The fixed tests confirmed that the same values are treated as
+data and that ordinary search still works.
 
-## Semgrep (SAST)
+## Finding comparison
 
-Command shape (local or `make semgrep`):
+| Finding | Variant | Manual result | Semgrep result | ZAP result | Classification |
+| --- | --- | --- | --- | --- | --- |
+| Crafted `search` changes SQL semantics | vulnerable | Confirmed | Reported by `malwarazon-sql-string-construction` | Reported by plugin `40018` | Semgrep TP; ZAP TP |
+| Same payloads after parameterization | fixed | Blocked; normal HTTP 200 responses contain no leaked rows | No SQLi finding | No plugin `40018` alert | Semgrep TN; ZAP TN |
+| Normal product search | both | Works | No finding | No SQLi alert | Expected behavior |
+| Exact UNION impact: reading user data and password hashes | vulnerable | Confirmed | Sink reported, but data impact not identified | Injection reported, but leaked table/data not identified | Both tools detect less impact than manual testing |
 
-```bash
-semgrep scan --config .semgrep.yml .
+There was no SQLi-specific false positive in this run. Generic header and 5xx
+alerts are separate findings and must not be counted as SQL injection.
+
+## Semgrep results
+
+The custom rule matches the vulnerable sink:
+
+```python
+rows = RawSQL(db).execute(prefix + search + suffix)
 ```
 
-Rule `malwarazon-sql-string-construction` (ERROR, CWE-89, OWASP A03:2021):
+This is a true positive because user input is concatenated into the SQL text
+executed by PostgreSQL. The fixed implementation uses a bound parameter and
+does not trigger the SQL construction rule, which is a true negative.
 
-```yaml
-pattern-either:
-  - pattern: $DB.execute($SQL + $INPUT)
-  - pattern: $DB.execute(f"...")
-  - pattern: $DB.execute($SQL % $INPUT)
+### Semgrep limitations
+
+- The rule is syntactic. Building the string on an earlier line and later
+  calling `execute(sql)` can evade it.
+- Wrapping the concatenation in `text(...)` can evade the current pattern.
+- It reports the dangerous sink but does not prove which tables or fields an
+  attacker can read.
+- It cannot reproduce boolean, error-based, UNION, or time-based behavior.
+
+Manual tests are therefore still required to establish exploitability and
+business impact.
+
+## Actual ZAP results
+
+### Vulnerable variant
+
+CLI summary:
+
+```text
+FAIL-NEW: 0  WARN-NEW: 5  INFO: 0  PASS: 117
 ```
 
-Confirmed finding:
+ZAP produced one SQL injection alert:
 
-- `vulnerabilities/sqli/vulnerable/extension.py:70`
-  `rows = RawSQL(db).execute(prefix + search + suffix)`
-  True positive. The argument is a concatenation and the concatenated value
-  is the statement that PostgreSQL runs. Severity ERROR matches the impact
-  (unauthenticated read of `users.password_hash`).
+| Field | Recorded value |
+| --- | --- |
+| Plugin ID | `40018` |
+| Alert | `SQL Injection` |
+| Risk / confidence | `High (Low)` |
+| Method | `GET` |
+| Endpoint | `/api/v1/labs/sqli/products` |
+| Parameter | `search` |
+| Attack | `'` |
+| Evidence | `HTTP/1.1 500 Internal Server Error` |
+| Instances | 1 |
 
-Confirmed non-finding:
+This is a true positive: the quote breaks the dynamically constructed query,
+and the manual suite independently confirms that the parameter is injectable.
 
-- `vulnerabilities/sqli/fixed/extension.py` — no hit from this rule.
-  `db.execute(statement, {"pattern": ...})` passes a `text()` clause and a
-  bound dict. True negative: the remediated source is clean, which is what
-  a retest of the fix should show.
+### Fixed variant
 
-Why this rule misses equivalent SQL injection:
+CLI summary:
 
-- The pattern is syntactic and only looks at the argument of `.execute`.
-- `sql = prefix + search + suffix` followed by `db.execute(sql)` does not
-  match, even though the string is just as injectable.
-- `db.execute(text(f"...{search}..."))` and `db.execute(text(prefix + search))`
-  do not match either. The f-string or `+` is an argument of `text`, not of
-  `execute`. That is the usual SQLAlchemy 2 spelling, so a lab written that
-  way would be a false negative of this ruleset.
-- The rule cannot see a bind that is later ignored, a second-order value
-  stored and concatenated on a later request, or a query built inside the
-  database (a vulnerable SQL function).
-- It also cannot tell a safe concatenation of two constant fragments from a
-  dangerous one. This instance is dangerous because one operand is the query
-  parameter. Semgrep does not prove that; the manual oracle does.
-
-`malwarazon-object-lookup-review` is a different limitation: `$DB.get($MODEL, $ID)`
-matches every two-argument `.get`, including `dict.get(key, default)`. That
-is a false-positive generator. The proof and the tests do not use that call,
-so this lab did not add one. Those three existing hits are out of scope here
-(two are safe lookups in the core, one is the BOLA sink).
-
-SAST still has one advantage over the default DAST job: it sees
-`vulnerable/extension.py` whether or not that module is the deployed variant.
-The fixed module can be in the same commit and stay silent.
-
-## ZAP (DAST)
-
-### Default pipeline (source review, same failure the BOLA lab already hit)
-
-`.github/workflows/security.yml` and `scripts/run_zap.sh` run
-`docker compose up` with an empty `MALWARAZON_EXTENSION_MODULES`. The generated
-OpenAPI document then has no `/api/v1/labs/sqli/products` operation, so ZAP
-cannot attack SQLI-01..04. That is a false negative for this bug, before any
-SQL payload is sent.
-
-Independently, FastAPI's default document uses an empty `servers` array.
-`zap-api-scan.py` raises `NoUrlsException` and stops. The BOLA write-up
-recorded that abort on the shared scripts. This lab does not edit those
-scripts. When this extension is loaded it sets `app.servers` so the lab
-document itself contains `http://localhost:8000`. The stock job never loads
-the extension, so it never gets that server entry.
-
-### Targeted scan (expected, not executed here)
-
-```bash
-vulnerabilities/sqli/poc/zap_sqli.sh vulnerable
-vulnerabilities/sqli/poc/zap_sqli.sh fixed
+```text
+FAIL-NEW: 0  WARN-NEW: 4  INFO: 0  PASS: 118
 ```
 
-Reports land in `reports/zap-sqli-vulnerable.json` and
-`reports/zap-sqli-fixed.json` (gitignored). Replace this subsection if a run
-disagrees.
+There is no plugin `40018` alert. The same endpoint is present in the imported
+OpenAPI document, so its absence is not caused by missing scan coverage. Manual
+regression tests confirm that bound parameters prevent injection; this is a
+true negative for SQL injection.
 
-Why the vulnerable variant should be a true positive once the operation is
-imported:
+### Additional ZAP findings
 
-- The route is public. ZAP does not need a token. That is the opposite of
-  the BOLA miss.
-- `search='` returns HTTP 500 and the body contains the database syntax
-  error (`syntax error` from PostgreSQL, and the statement text). ZAP active
-  scan rule 40018 (SQL Injection) alerts on that error signature.
-- SQLI-01 also changes the JSON body from empty (or one product) to the whole
-  catalog, which is the boolean signal the same rule can use if the error
-  text is ever removed.
-- ZAP will not, by itself, name `users.password_hash` or explain offline
-  cracking. Manual SQLI-04 is stricter than the alert. The alert is still a
-  true positive for "this parameter is injectable."
+| Alert | Vulnerable instances | Fixed instances | SQLi classification |
+| --- | ---: | ---: | --- |
+| SQL Injection (`40018`) | 1 | 0 | TP in vulnerable; TN in fixed |
+| Server Error response (`100000`) | 3 | 3 | Real robustness signal, but not proof of SQLi |
+| Cross-Origin-Resource-Policy missing (`90004`) | 3 | 3 | Out-of-scope hardening finding |
+| X-Content-Type-Options missing (`10021`) | 3 | 3 | Out-of-scope hardening finding |
+| Unexpected Content-Type (`100001`) | 2 | 2 | Out-of-scope response finding |
 
-Why the fixed variant should be a true negative for SQL injection:
+The fixed variant still returns a 500 response for a null-byte search probe.
+That is a real input-handling issue, but it does not change SQL structure and
+must not be classified as a SQL injection regression.
 
-- The same `'` is bound data. The response is HTTP 200 and `[]`, with no SQL
-  error text and no extra rows.
-- The tautology and the UNION string are literal name fragments. The body
-  does not grow and does not contain `demo@example.com`.
+## Why ZAP still misses part of the confirmed impact
 
-Header findings (missing `X-Content-Type-Options` and similar) can still
-appear on both variants. They are properties of the shared app, not evidence
-of SQL injection. Count them as out of scope here, or as true positives only
-for the header issue. They are not false positives of rule 40018.
+ZAP detected the quote-based injection but did not reproduce or report the
+UNION payload that reads `users.password_hash`. It therefore identifies the
+vulnerable parameter without identifying the full confidentiality impact.
+ZAP also does not express the business rule that product search must never
+return user records. Manual testing is needed to connect the sink to the
+actual leaked data.
 
-Why ZAP can still miss this bug even in a targeted job:
-
-- The scanner must import this operation. A spec generated without the
-  extension, or a spider that never leaves the storefront, only sees the
-  safe core search.
-- If the handler returned a generic HTTP 500 with an empty body, error-based
-  detection would weaken. Boolean detection can still work because SQLI-01
-  and SQLI-05 return different JSON. Hiding both the error and the row
-  difference (for example always returning the same body) would make this
-  sink much harder for stock ZAP.
-- Time-based detection depends on the scan sending `pg_sleep` and waiting.
-  A short API scan may not confirm SQLI-07. The error-based quote is the
-  reliable signal.
-- ZAP does not understand the business rule "product search must not return
-  `users`". It needs a payload that changes SQL. Manual review is what ties
-  the alert to leaked password hashes.
+Detection may also weaken if error details and response differences are
+removed. In that case, a generic API scan may need time-based payloads or a
+custom scan policy to confirm the same sink.
 
 ## Conclusion
 
-| Tool | What it detects here | What it misses | Notes |
-| --- | --- | --- | --- |
-| Manual testing | Tautology, syntax error, UNION read of `users`, and the fixed behavior | Nothing in the SQLI-00..06 matrix | Baseline. Required to show the hash leak, not just "injection". |
-| Semgrep | The vulnerable `execute(prefix + search + suffix)` call | The same bug written as `text(f"...")` or as a string built on a previous line; the fixed file (correctly) | One ERROR, no new object-lookup noise from this lab. |
-| ZAP default job | Unrelated core issues only if the import gets past `NoUrlsException` | This lab entirely: extension not deployed, and the stock spec has no server URL | False negative for SQLi for pipeline reasons. |
-| ZAP targeted job | Expected: error-based SQL injection on the vulnerable `search` parameter | The table-level impact; the fixed variant (correctly, for SQLi) | Public route, so authentication is not the gap. Not executed in this write-up. Rerun `poc/zap_sqli.sh`. |
+| Tool | Confirmed strength | Confirmed limitation |
+| --- | --- | --- |
+| Manual testing | Proves predicate manipulation, UNION access, data leakage, and remediation | Requires vulnerability-specific test design |
+| Semgrep | Finds the exact string-concatenation sink | Pattern-dependent; does not establish runtime impact |
+| ZAP | Finds the vulnerable `search` parameter as SQL injection | Low confidence and does not identify the leaked table/data |
 
-Takeaway: for this defect, SAST works when the sink matches the rule, and
-DAST works when the vulnerable route is what was deployed and the response
-still shows the error or the changed row set. The remediation is invisible
-to Semgrep (no finding) and should be invisible to ZAP's SQL rule. Manual
-SQLI-02 and SQLI-06 are what show the fix did not break ordinary search.
+For this implementation, both automated tools produce a true positive on the
+vulnerable variant and remain silent on the fixed variant. Manual testing is
+still the only method that demonstrates the complete password-hash disclosure
+impact and verifies normal search behavior after remediation.
