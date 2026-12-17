@@ -33,7 +33,10 @@ jobs:
       - name: Importable OpenAPI document
         run: |
           for attempt in $(seq 1 40); do
-            if curl --fail --silent http://localhost:8000/openapi.json --output openapi.json; then exit 0; fi
+            if curl --fail --silent http://localhost:8000/openapi.json --output openapi.json; then
+              jq '.servers = [{"url": "http://localhost:8000"}]' openapi.json > openapi-zap.json
+              exit 0
+            fi
             sleep 3
           done
           docker compose logs api
@@ -41,9 +44,17 @@ jobs:
       - name: OWASP ZAP API scan
         run: |
           mkdir -p zap-wrk
-          cp openapi.json zap-wrk/openapi.json
+          cp openapi-zap.json zap-wrk/openapi.json
           chmod 777 zap-wrk
-          docker run --rm --network host -v "${{ github.workspace }}/zap-wrk:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py -t /zap/wrk/openapi.json -f openapi -r /zap/wrk/zap-report.html -J /zap/wrk/zap-report.json || true
+          set +e
+          docker run --rm --network host -v "${{ github.workspace }}/zap-wrk:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py -t /zap/wrk/openapi.json -f openapi -r /zap/wrk/zap-report.html -J /zap/wrk/zap-report.json
+          zap_exit_code=$?
+          set -e
+          if [ "$zap_exit_code" -eq 3 ]; then
+            echo "ZAP failed before completing the API scan"
+            exit 1
+          fi
+          echo "ZAP completed with exit code $zap_exit_code (0=no alerts, 1=warnings, 2=fail-level alerts)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
