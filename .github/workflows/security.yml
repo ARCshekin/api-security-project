@@ -24,8 +24,35 @@ jobs:
         if: always()
         with: {name: semgrep-report, path: semgrep.json, if-no-files-found: warn}
   zap:
+    name: ZAP (${{ matrix.lab }}-${{ matrix.variant }})
     runs-on: ubuntu-latest
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lab: bola
+            variant: vulnerable
+            module: vulnerabilities.bola.vulnerable.extension
+          - lab: bola
+            variant: fixed
+            module: vulnerabilities.bola.fixed.extension
+          - lab: sqli
+            variant: vulnerable
+            module: vulnerabilities.sqli.vulnerable.extension
+          - lab: sqli
+            variant: fixed
+            module: vulnerabilities.sqli.fixed.extension
+          - lab: ssrf
+            variant: vulnerable
+            module: vulnerabilities.ssrf.vulnerable.extension
+          - lab: ssrf
+            variant: fixed
+            module: vulnerabilities.ssrf.fixed.extension
+    env:
+      MALWARAZON_EXTENSION_MODULES: ${{ matrix.module }}
+      ZAP_LAB: ${{ matrix.lab }}
+      ZAP_VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
       - name: Start API
@@ -34,6 +61,9 @@ jobs:
         run: |
           for attempt in $(seq 1 40); do
             if curl --fail --silent http://localhost:8000/openapi.json --output openapi.json; then
+              jq --exit-status --arg prefix "/api/v1/labs/$ZAP_LAB" \
+                '[.paths | keys[] | select(startswith($prefix))] | length > 0' \
+                openapi.json
               jq '.servers = [{"url": "http://localhost:8000"}]' openapi.json > openapi-zap.json
               exit 0
             fi
@@ -58,7 +88,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: zap-report
+          name: zap-${{ matrix.lab }}-${{ matrix.variant }}
           path: |
             zap-wrk/zap-report.html
             zap-wrk/zap-report.json
