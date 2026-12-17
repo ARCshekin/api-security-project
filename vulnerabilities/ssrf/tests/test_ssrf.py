@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
+
 import httpx
-import pytest
 
 BASE_URL = os.getenv("MALWARAZON_BASE_URL", "http://localhost:8000").rstrip("/")
 EXPECT_VULNERABLE = os.getenv("SSRF_EXPECT_VULNERABLE", "1") == "1"
